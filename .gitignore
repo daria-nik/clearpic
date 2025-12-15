@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# Docker
+**/postgres_data/
+**/pgdata/
+**/docker-data/
+
+# Logs
+*.log
+
+# Environment files
+.env
+
+# Python cache
+__pycache__/
+*.pyc
