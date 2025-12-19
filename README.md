@@ -1,22 +1,13 @@
-# ClearPic Database
+# ClearPic — База данных для мониторинга СМИ и compliance-рисков
 
-База данных PostgreSQL для мониторинга СМИ и оценки compliance-рисков компаний и персон.
-
----
-
-## Описание
-
-ClearPic DataBase — это слой хранения данных для системы автоматического мониторинга новостей с целью выявления репутационных и compliance-рисков.
-
-**Что хранится:**
-- Новостные статьи из открытых источников
-- Извлечённые сущности (персоны и организации)
-- События (санкции, суды, назначения, отставки)
-- Сигналы compliance-рисков с обоснованиями
+Автоматический анализ новостей для выявления репутационных и compliance-рисков компаний и персон.
 
 ---
 
-## Быстрый старт
+## Быстрый старт (3 команды)
+
+```bash
+# 1. Развернуть базу данных
 
 ### Требования
 - Docker
@@ -26,226 +17,412 @@ ClearPic DataBase — это слой хранения данных для си�
 ```bash
 docker compose up -d
 ```
+В процессе запуска:
+- создаётся база данных clearpic;
+- применяется SQL-схема (init.sql);
+- поднимается PostgreSQL с сохранением данных в volume.
 
 ### Подключение
 ```bash
 docker exec -it clearpic-postgres psql -U clearpic_user -d clearpic
+
+
+# 2. Импортировать данные из JSON
+python import_json_to_db.py <FILENAME.json>
+
+# 3. Извлечь события и риски
+python extract_events.py
+python generate_risk_signals.py
 ```
 
-### Проверка
-```sql
-\dt  -- Список таблиц
-```
+**Готово!** База данных заполнена и риски рассчитаны.
 
 ---
 
-## Структура базы данных
+## Что внутри
 
-### Основные таблицы
+### База данных (9 таблиц)
 
 | Таблица | Описание |
 |---------|----------|
-| **sources** | Источники СМИ (APA, Trend, Report и т.д.) |
+| **sources** | Источники СМИ (APA, Trend, etc) |
 | **articles** | Новостные статьи с полнотекстовым поиском |
-| **entities** | Канонические сущности (персоны и организации) |
-| **entity_aliases** | Варианты написания имён и названий |
-| **article_entity_mentions** | Упоминания сущностей в статьях (NER) |
-| **events** | Структурированные события |
+| **entities** | Сущности (персоны, организации, локации) |
+| **entity_aliases** | Варианты написания имён |
+| **article_entity_mentions** | Упоминания сущностей в статьях |
+| **events** | События (суды, коррупция, санкции) |
+| **article_events** | Связь статей и событий |
 | **event_entities** | Участники событий |
 | **risk_signals** | Сигналы compliance-рисков |
 
-### Схема связей
+### Скрипты
 
+| Скрипт | Что делает |
+|--------|------------|
+| **import_json_to_db.py** | Импорт статей и сущностей из JSON |
+| **extract_events.py** | Извлечение событий по ключевым словам |
+| **generate_risk_signals.py** | Генерация сигналов рисков |
+
+---
+
+## Установка
+
+### Требования
+- PostgreSQL 12+
+- Python 3.7+
+
+### 1. Установить зависимости
+
+```bash
+pip install psycopg2-binary python-dateutil
 ```
-sources → articles → article_entity_mentions → entities
-                  ↓                               ↓
-              events ← event_entities             ↓
-                  ↓                               ↓
-              risk_signals ←────────────────────┘
+
+### 2. Создать базу данных
+
+```bash
+# Создать БД
+createdb clearpic
+
+# Применить схему
+psql -d clearpic -f init.sql
+```
+
+### 3. Настроить подключение
+
+В каждом скрипте укажите параметры БД:
+
+```python
+DB_CONFIG = {
+    'host': 'localhost',
+    'port': 55432,
+    'database': 'clearpic',
+    'user': 'clearpic_user',
+    'password': 'clearpic_pass'    
+}
 ```
 
 ---
 
-## Нормализация сущностей
+## Pipeline обработки данных
 
-**Принцип:** Одна реальная персона/организация = одна запись в `entities`
+### Шаг 1: Импорт из JSON
 
-**Пример:**
+```bash
+python import_json_to_db.py <FILENAME.json>
+```
 
-| Таблица | Данные |
-|---------|--------|
-| `entities` | `PERSON: Vasiliy Ivanov` |
-| `entity_aliases` | • Василий Иванов<br>• Вася Иванов<br>• В. Иванов<br>• Vasily Ivanov |
+**Что происходит:**
+- Создаёт источники (sources)
+- Вставляет статьи (articles)
+- Извлекает сущности из JSON (organisations, persons, locations)
+- Создаёт упоминания (article_entity_mentions)
 
-Это позволяет корректно агрегировать упоминания одной персоны в разных источниках и языках.
+**Результат:**
+```
+✓ Sources created:      1
+✓ Articles inserted:    10
+✓ Entities created:     45
+✓ Mentions inserted:    98
+```
 
 ---
 
-## Полнотекстовый поиск
+### Шаг 2: Извлечение событий
 
-В таблице `articles` используется поле `search_tsv` (tsvector) с GIN-индексом.
+```bash
+python extract_events.py
+```
 
-**Пример поиска:**
+**Что происходит:**
+- Анализирует тексты статей
+- Ищет ключевые слова (məhkəmə, korrupsiya, sanksiya, etc)
+- Создаёт события (events)
+- Связывает события со статьями и сущностями
+
+**Типы событий:**
+- `court_case` — судебные дела
+- `corruption` — коррупция
+- `sanctions` — санкции
+- `fraud` — мошенничество
+- `bankruptcy` — банкротство
+- `crime` — преступления
+- `appointment` — назначения
+- `dismissal` — увольнения
+
+**Результат:**
+```
+✓ Articles processed:   10
+✓ Events created:       15
+✓ Entity-Event links:   42
+```
+
+---
+
+### Шаг 3: Генерация рисков
+
+```bash
+python generate_risk_signals.py
+```
+
+**Что происходит:**
+- Берёт события из БД
+- Рассчитывает risk score (0-100)
+- Создаёт risk signals для каждой сущности
+
+**Формула риска:**
+```python
+risk_score = base_score × event.confidence + boost - reduction
+```
+
+**Типы рисков:**
+- `CORRUPTION` (base: 85) — коррупция
+- `SANCTIONS` (base: 90) — санкции
+- `FRAUD` (base: 80) — мошенничество
+- `COURT_CASE` (base: 60) — судебные дела
+- `BANKRUPTCY` (base: 75) — банкротство
+- `CRIME_LINK` (base: 70) — преступления
+
+**Результат:**
+```
+Events processed:     12
+Risk signals created: 34
+
+Top Risk Entities:
+1. Company X    (ORG)    | avg: 82.3 | max: 95
+2. Person Y     (PERSON) | avg: 68.4 | max: 85
+```
+
+---
+
+## Полезные SQL-запросы
+
+### Топ-10 рисковых организаций
+
 ```sql
-SELECT id, title
-FROM articles
-WHERE search_tsv @@ plainto_tsquery('simple', 'SOCAR');
-```
-
-Конфигурация `simple` поддерживает мультиязычные тексты (азербайджанский, русский, английский).
-
----
-
-## Модель compliance-рисков
-
-Каждый сигнал в `risk_signals` содержит:
-- **Тип риска** (SANCTIONS, CORRUPTION, FRAUD и т.д.)
-- **Связь со статьёй** — источник информации
-- **Связь с сущностью/событием** — о ком/чём риск
-- **Обоснование** (evidence) — текстовое объяснение
-- **Оценка** (score) — числовое значение риска
-
-**Объяснимость:** всегда можно проследить, из какой статьи и по какому основанию сформирован риск.
-
----
-
-## Примеры запросов
-
-### Все статьи с упоминанием компании
-```sql
-SELECT DISTINCT a.id, a.title, a.published_at
-FROM articles a
-JOIN article_entity_mentions m ON m.article_id = a.id
-JOIN entities e ON e.id = m.entity_id
+SELECT 
+    e.canonical_name,
+    COUNT(rs.id) as risk_count,
+    AVG(rs.score) as avg_risk,
+    MAX(rs.score) as max_risk
+FROM entities e
+JOIN risk_signals rs ON e.id = rs.entity_id
 WHERE e.entity_type = 'ORG'
-  AND e.canonical_name = 'SOCAR'
-ORDER BY a.published_at DESC;
+GROUP BY e.id, e.canonical_name
+ORDER BY avg_risk DESC
+LIMIT 10;
 ```
 
-### Compliance-риски по контрагенту
+### Все риски по компании
+
 ```sql
 SELECT 
     rs.risk_type,
     rs.score,
-    rs.evidence,
     a.title,
     a.published_at
 FROM risk_signals rs
-JOIN articles a ON a.id = rs.article_id
-JOIN entities e ON e.id = rs.entity_id
+JOIN entities e ON rs.entity_id = e.id
+JOIN articles a ON rs.article_id = a.id
 WHERE e.canonical_name = 'SOCAR'
 ORDER BY rs.score DESC;
 ```
 
-### Частота упоминаний сущности по месяцам
+### Полнотекстовый поиск
+
 ```sql
-SELECT 
-    DATE_TRUNC('month', a.published_at) as month,
-    COUNT(*) as mentions
-FROM article_entity_mentions m
-JOIN articles a ON a.id = m.article_id
-WHERE m.entity_id = 123
-GROUP BY month
-ORDER BY month DESC;
+SELECT title, published_at
+FROM articles
+WHERE search_tsv @@ plainto_tsquery('simple', 'korrupsiya')
+ORDER BY published_at DESC;
 ```
 
 ---
 
-## Контроль качества данных
+## Настройка
 
-### ENUM-типы для критичных полей
+### Снизить порог уверенности
 
-**Типы сущностей:**
-- `PERSON` — физическое лицо
-- `ORG` — организация
+Если события не создают риски (confidence < 0.5):
 
-**Типы рисков:**
-- `SANCTIONS` — санкции
-- `CORRUPTION` — коррупция
-- `FRAUD` — мошенничество
-- `COURT_CASE` — судебное дело
-- `BANKRUPTCY` — банкротство
-- `CRIME_LINK` — связь с криминалом
-
-Использование ENUM предотвращает появление некорректных значений.
-
-### Внешние ключи
-Все связи между таблицами реализованы через внешние ключи с правилами каскадного удаления.
-
----
-
-## Структура репозитория
-
-```
-clearpic-db/
-├── docker-compose.yml    # Конфигурация PostgreSQL
-├── db/
-│   └── init.sql         # Схема базы данных (DDL)
-├── README.md            # Документация
-└── .gitignore
-```
-
----
-
-## Технологический стек
-
-- **PostgreSQL 15**
-- **Docker / Docker Compose**
-- **Full-Text Search** (tsvector + GIN)
-- **Schema-first design**
-
----
-
-## Принципы проектирования
-
-1. **Schema-first подход** — схема базы данных как контракт
-2. **Объяснимость** — каждый риск имеет источник и обоснование
-3. **Строгая типизация** — ENUM для критичных полей
-4. **Разделение ответственности** — чёткие границы между слоями
-
----
-
-## Ответственность компонентов
-
-| Компонент | Заполняет таблицы |
-|-----------|-------------------|
-| **Парсер новостей** | `sources`, `articles` |
-| **NER / NLP** | `entities`, `entity_aliases`, `article_entity_mentions`, `events`, `event_entities` |
-| **Rules / LLM** | `risk_signals` |
-
-**Примечание:** NER и LLM не пишут напрямую в БД — только через backend API.
-
----
-
-## Полезные команды
-
-### Docker
 ```bash
-# Запуск
-docker compose up -d
-
-# Остановка
-docker compose down
-
-# Просмотр логов
-docker compose logs -f
-
-# Подключение к БД
-docker exec -it clearpic-postgres psql -U clearpic_user -d clearpic
+python generate_risk_signals.py --min-confidence 0.2
 ```
 
-### PostgreSQL
+### Добавить ключевые слова
+
+Откройте `extract_events.py` и добавьте в нужный раздел:
+
+```python
+EVENT_PATTERNS = {
+    'corruption': {
+        'keywords': [
+            r'\bkorrupsiya\b',
+            r'\brüşvət\b',
+            # Добавьте свои:
+            r'\bваше_слово\b',
+        ],
+        'confidence_boost': ['korrupsiya', 'rüşvət']
+    }
+}
+```
+
+### Изменить base score рисков
+
+Откройте `generate_risk_signals.py`:
+
+```python
+EVENT_TO_RISK_MAPPING = {
+    'corruption': {
+        'base_score': 90,  # Было 85, стало 90
+    }
+}
+```
+
+---
+
+## Архитектура системы
+
+```
+┌──────────────┐
+│  JSON файл   │  output_1.json
+└──────┬───────┘
+       │
+       ↓ import_json_to_db.py
+┌──────────────┐
+│   sources    │  APA, Trend, Report
+│   articles   │  Статьи + тексты
+│   entities   │  Персоны, организации, локации
+│   mentions   │  Кто где упомянут
+└──────┬───────┘
+       │
+       ↓ extract_events.py
+┌──────────────┐
+│    events    │  Суды, коррупция, санкции
+│ event_links  │  Статьи ↔ События ↔ Сущности
+└──────┬───────┘
+       │
+       ↓ generate_risk_signals.py
+┌──────────────┐
+│ risk_signals │  Оценка рисков (0-100)
+└──────────────┘
+```
+
+---
+
+## Концепции
+
+### Event confidence (0.0 - 1.0)
+
+**Вопрос:** "Насколько уверены, что событие произошло?"
+
+```python
+confidence = (matches × 0.15) + (boost_words × 0.10)
+```
+
+- **0.9-1.0** — очень уверены (много ключевых слов)
+- **0.5-0.7** — вероятно правда
+- **0.2-0.4** — сомнительно
+
+### Risk score (0-100)
+
+**Вопрос:** "Насколько это опасно для бизнеса?"
+
+```python
+risk_score = base_score × confidence + boost - reduction
+```
+
+- **90-100** — критический риск (санкции)
+- **70-89** — высокий риск (коррупция)
+- **50-69** — средний риск
+- **0-49** — низкий риск
+
+### Нормализация сущностей
+
+Одна реальная персона/организация = одна запись в `entities`:
+
+```
+entities:
+  id=1, canonical_name="APA-Economics"
+
+entity_aliases:
+  entity_id=1, alias="APA-Economics"
+  entity_id=1, alias="APA-Economics (Dövlət Statistika...)"
+```
+
+---
+
+## Устранение проблем
+
+### Нет событий
+
+```bash
+# Проверить, что статьи в БД
+psql -d clearpic -c "SELECT COUNT(*) FROM articles;"
+
+# Посмотреть список паттернов
+python extract_events.py --show-patterns
+```
+
+### Низкая confidence
+
+**Проблема:** События находятся, но confidence < 0.5
+
+**Решение 1:** Снизить порог
+```bash
+python generate_risk_signals.py --min-confidence 0.2
+```
+
+**Решение 2:** Добавить больше ключевых слов в `extract_events.py`
+
+### Риски не создаются
+
+**Проблема:** `Events skipped: 10, Risks created: 0`
+
+**Причина:** Confidence событий ниже порога (по умолчанию 0.5)
+
+**Решение:**
+```bash
+python generate_risk_signals.py --min-confidence 0.2
+```
+
+---
+
+## Структура файлов
+
+```
+clearpic/
+├── init.sql                    # Схема БД
+├── import_json_to_db.py        # Импорт из JSON
+├── extract_events.py           # Извлечение событий
+├── generate_risk_signals.py    # Генерация рисков
+├── output_1.json               # Ваши данные
+└── README.md                   # Этот файл
+```
+
+---
+
+## Перезапуск pipeline
+
+Если нужно начать заново:
+
 ```sql
--- Список таблиц
-\dt
+-- Очистить все данные (структура останется)
+TRUNCATE TABLE risk_signals CASCADE;
+TRUNCATE TABLE event_entities CASCADE;
+TRUNCATE TABLE article_events CASCADE;
+TRUNCATE TABLE events CASCADE;
+TRUNCATE TABLE article_entity_mentions CASCADE;
+TRUNCATE TABLE entity_aliases CASCADE;
+TRUNCATE TABLE entities CASCADE;
+TRUNCATE TABLE articles CASCADE;
+TRUNCATE TABLE sources CASCADE;
+```
 
--- Структура таблицы
-\d table_name
+Затем запустить заново:
 
--- Список индексов
-\di
-
--- Выход
-\q
+```bash
+python import_json_to_db.py output_1.json
+python extract_events.py
+python generate_risk_signals.py
 ```
 

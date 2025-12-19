@@ -8,6 +8,9 @@ services:
       POSTGRES_DB: clearpic
       POSTGRES_USER: clearpic_user
       POSTGRES_PASSWORD: clearpic_pass
+    ports:
+      - "55432:5432"  
+
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
