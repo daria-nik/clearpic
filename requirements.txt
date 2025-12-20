@@ -1,0 +1,8 @@
+# ClearPic Database Requirements
+# Python 3.7+
+
+# PostgreSQL adapter
+psycopg2-binary>=2.9.0
+
+# Date parsing utilities
+python-dateutil>=2.8.0
